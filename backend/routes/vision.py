@@ -50,6 +50,7 @@ async def realtime(
     image: UploadFile = File(...),
     session_id: str | None = Form(default=None),
     session_query: str | None = Query(default=None, alias="session_id"),
+    heatmap: bool = Query(default=False),
 ) -> dict:
     """Hybrid realtime path: YOLO first, optional depth, never Gemini per frame."""
     if not image.content_type or not image.content_type.startswith("image/"):
@@ -62,6 +63,7 @@ async def realtime(
             realtime_analyze,
             image_bytes,
             session_id=session_id or session_query or "default",
+            include_heatmap=heatmap,
         )
     except RuntimeError as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error

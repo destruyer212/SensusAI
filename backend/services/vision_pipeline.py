@@ -12,12 +12,13 @@ from services.safety_governor import governor
 from services.yolo_detector import yolo_detector
 
 
-def realtime_analyze(image_bytes: bytes, *, session_id: str = "default") -> dict[str, Any]:
+def realtime_analyze(image_bytes: bytes, *, session_id: str = "default", include_heatmap: bool = False) -> dict[str, Any]:
     if not yolo_detector.available:
         raise RuntimeError("YOLO no esta disponible para el modo realtime.")
 
     detections = yolo_detector.detect(image_bytes)
     depth_used = False
+    heatmap = None
     if depth_estimator.available:
         try:
             depth_map = depth_estimator.estimate(image_bytes)
@@ -32,12 +33,19 @@ def realtime_analyze(image_bytes: bytes, *, session_id: str = "default") -> dict
             if front_obstacle and not has_front_risk:
                 detections.append(front_obstacle)
             depth_used = True
+            if include_heatmap:
+                try:
+                    heatmap = depth_estimator.heatmap_base64(depth_map)
+                except Exception as error:
+                    print(f"[vision_pipeline] mapa de calor fallo: {error}")
         except Exception as error:  # depth must never take down YOLO alerts
             print(f"[vision_pipeline] profundidad no disponible: {error}")
 
     response = governor.evaluate(detections, session_id=session_id)
     response["mode"] = "hybrid" if depth_used else "yolo"
     response["engines"] = {"yolo": True, "depth": depth_used, "gemini": False}
+    if heatmap:
+        response["heatmap_jpeg_base64"] = heatmap
     return response
 
 

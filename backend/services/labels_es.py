@@ -1,0 +1,45 @@
+"""Traduccion de clases COCO (YOLO) a espanol, tomada de ProyectoProfundidad."""
+
+LABELS_ES: dict[str, str] = {
+    'person': 'persona',
+    'bicycle': 'bicicleta',
+    'car': 'auto',
+    'motorcycle': 'motocicleta',
+    'airplane': 'avión',
+    'bus': 'autobús',
+    'train': 'tren',
+    'truck': 'camión',
+    'boat': 'bote',
+    'traffic light': 'semáforo',
+    'fire hydrant': 'hidrante',
+    'stop sign': 'señal de pare',
+    'bench': 'banca',
+    'backpack': 'mochila',
+    'umbrella': 'paraguas',
+    'handbag': 'bolso',
+    'bottle': 'botella',
+    'chair': 'silla',
+    'couch': 'sofá',
+    'potted plant': 'planta',
+    'bed': 'cama',
+    'dining table': 'mesa',
+    'toilet': 'inodoro',
+    'tv': 'televisor',
+    'laptop': 'laptop',
+    'mouse': 'ratón',
+    'remote': 'control remoto',
+    'keyboard': 'teclado',
+    'cell phone': 'teléfono',
+    'microwave': 'microondas',
+    'oven': 'horno',
+    'sink': 'lavamanos',
+    'refrigerator': 'refrigerador',
+    'book': 'libro',
+    'clock': 'reloj',
+    'door': 'puerta',
+    'stairs': 'escaleras',
+}
+
+
+def label_es(label: str) -> str:
+    return LABELS_ES.get(label, label)

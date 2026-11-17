@@ -85,6 +85,27 @@ class DepthEstimator:
         depth = prediction.squeeze().detach().float().cpu().numpy()
         return depth
 
+    def heatmap_base64(self, depth: np.ndarray, max_meters: float = 5.0, width: int = 320) -> str:
+        """Mapa de calor TURBO (como ProyectoProfundidad): rojo = cerca, azul = lejos.
+
+        Devuelve un JPEG pequeno en base64 para pintarlo encima del video en el movil.
+        """
+        import base64
+
+        meters = np.clip(self.a * depth + self.b, 0.0, max_meters)
+        t = 1.0 - (meters / max_meters)  # cerca -> 1 (rojo), lejos -> 0 (azul)
+        # Aproximacion polinomica del colormap Turbo (Google, Apache-2.0).
+        r = 0.13572138 + t * (4.61539260 + t * (-42.66032258 + t * (132.13108234 + t * (-152.94239396 + t * 59.28637943))))
+        g = 0.09140261 + t * (2.19418839 + t * (4.84296658 + t * (-14.18503333 + t * (4.27729857 + t * 2.82956604))))
+        b = 0.10667330 + t * (12.64194608 + t * (-60.58204836 + t * (110.36276771 + t * (-89.90310912 + t * 27.34824973))))
+        rgb = (np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0) * 255).astype(np.uint8)
+        image = Image.fromarray(rgb, mode="RGB")
+        height = max(1, round(image.height * width / max(1, image.width)))
+        image = image.resize((width, height), Image.BILINEAR)
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=70)
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
+
     def enrich(self, image_bytes: bytes, detections: list[dict[str, Any]], depth: np.ndarray | None = None) -> list[dict[str, Any]]:
         depth = depth if depth is not None else self.estimate(image_bytes)
         height, width = depth.shape[:2]

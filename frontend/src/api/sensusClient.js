@@ -19,8 +19,10 @@ export async function fastDetectScene(imageUri, sessionId = "mobile-default") {
   return uploadImage("/api/vision/fast-detect", imageUri, { session_id: sessionId });
 }
 
-export async function realtimeDetectScene(imageUri, sessionId = "mobile-default") {
-  return uploadImage("/api/vision/realtime", imageUri, { session_id: sessionId });
+export async function realtimeDetectScene(imageUri, sessionId = "mobile-default", { heatmap = false } = {}) {
+  const query = { session_id: sessionId };
+  if (heatmap) query.heatmap = "true";
+  return uploadImage("/api/vision/realtime", imageUri, query);
 }
 
 export async function realtimeDetectFrame(frameBuffer, width, height, bytesPerRow, sessionId = "mobile-default") {

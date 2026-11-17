@@ -14,6 +14,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+from services.labels_es import label_es
+
 
 RISK_ORDER = {"clear": 0, "notice": 1, "caution": 2, "danger": 3, "unknown": 1}
 
@@ -84,6 +86,7 @@ class SafetyGovernor:
     @staticmethod
     def _normalize(detection: dict[str, Any]) -> dict[str, Any]:
         label = str(detection.get("label") or "objeto").lower()
+        spoken = str(detection.get("label_es") or label_es(label))
         confidence = max(0.0, min(1.0, float(detection.get("confidence", 0.0))))
         bbox = detection.get("bbox") or [0.0, 0.0, 0.0, 0.0]
         x1, y1, x2, y2 = [float(value) for value in bbox]
@@ -100,6 +103,7 @@ class SafetyGovernor:
         position = str(detection.get("position") or ("izquierda" if center_x < 0.35 else "derecha" if center_x > 0.65 else "al frente"))
         return {
             "label": label,
+            "label_es": spoken,
             "confidence": round(confidence, 3),
             "bbox": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
             "area": round(area, 4),
@@ -136,12 +140,12 @@ class SafetyGovernor:
             return ""
         if risk == "danger":
             distance = f" a {top['distance_m']:.1f} metros" if top.get("distance_m") is not None else " muy cerca"
-            return f"Detente. {top['label']} {top['position']}{distance}."
+            return f"Detente. {top.get('label_es') or top['label']} {top['position']}{distance}."
         if risk == "caution":
             distance = f" a {top['distance_m']:.1f} metros" if top.get("distance_m") is not None else ""
-            return f"Cuidado: {top['label']} {top['position']}{distance}."
+            return f"Cuidado: {top.get('label_es') or top['label']} {top['position']}{distance}."
         if risk == "notice":
-            return f"Detectado: {top['label']} {top['position']}."
+            return f"Detectado: {top.get('label_es') or top['label']} {top['position']}."
         return "No estoy seguro de lo que detecto. Avanza con precaucion."
 
 

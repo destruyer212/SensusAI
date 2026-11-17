@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
+  Image,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -11,7 +13,7 @@ import {
   Vibration,
   View,
 } from "react-native";
-import Camera from "react-native-vision-camera/lib/commonjs/Camera";
+import { Camera } from "react-native-vision-camera/lib/commonjs/Camera";
 import { useCameraDevice } from "react-native-vision-camera/lib/commonjs/hooks/useCameraDevice";
 import { useCameraPermission } from "react-native-vision-camera/lib/commonjs/hooks/useCameraPermission";
 import * as Speech from "expo-speech";
@@ -24,12 +26,15 @@ import {
   getEmergencyGuidance,
   getRoute,
   interpretCommand,
+  realtimeDetectScene,
   resolveQr,
 } from "./src/api/sensusClient";
 import { colors } from "./src/theme/colors";
 
 const OFFICE_TEST_QR = "SENSUS:office_demo:office_entrance";
 const MIN_REPEAT_SPEECH_MS = 12000;
+const REALTIME_GAP_MS = 400;
+const CAMERA_RETRY_MS = 1500;
 
 export default function App() {
   const cameraRef = useRef(null);
@@ -49,8 +54,18 @@ export default function App() {
   const [isRealtime, setIsRealtime] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isCameraReady, setIsCameraReady] = useState(false);
+  const isCameraReadyRef = useRef(false);
+  const [appActive, setAppActive] = useState(AppState.currentState === "active");
+  const [cameraKey, setCameraKey] = useState(0);
+  const cameraRetryRef = useRef(null);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const showHeatmapRef = useRef(true);
+  showHeatmapRef.current = showHeatmap;
+  const [heatmapUri, setHeatmapUri] = useState(null);
   const [fastVisionEnabled, setFastVisionEnabled] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const voiceEnabledRef = useRef(true);
+  voiceEnabledRef.current = voiceEnabled;
   const [status, setStatus] = useState("Camara pendiente");
   const [lastResult, setLastResult] = useState("Concede permiso de camara para iniciar Sensus AI.");
   const [currentLocation, setCurrentLocation] = useState(null);
@@ -61,6 +76,45 @@ export default function App() {
   useEffect(() => {
     activeTaskRef.current = activeTask;
   }, [activeTask]);
+
+  useEffect(() => {
+    isCameraReadyRef.current = isCameraReady;
+  }, [isCameraReady]);
+
+  // Android bloquea la camara en segundo plano: la soltamos al salir y la reabrimos al volver.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      const active = state === "active";
+      setAppActive(active);
+      if (!active) {
+        setIsCameraReady(false);
+        isCameraReadyRef.current = false;
+      } else {
+        setCameraKey((k) => k + 1);
+      }
+    });
+    return () => {
+      sub.remove();
+      if (cameraRetryRef.current) clearTimeout(cameraRetryRef.current);
+    };
+  }, []);
+
+  // Bucle de tiempo real: captura, envia a YOLO, espera la respuesta y repite.
+  useEffect(() => {
+    if (!isRealtime || !appActive) return undefined;
+    let cancelled = false;
+    (async () => {
+      while (!cancelled && realtimeActiveRef.current) {
+        if (isCameraReadyRef.current && !isAnalyzingRef.current) {
+          await realtimeTick();
+        }
+        await new Promise((resolve) => setTimeout(resolve, REALTIME_GAP_MS));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isRealtime, appActive]);
 
   useEffect(() => {
     if (!hasPermission) {
@@ -88,7 +142,7 @@ export default function App() {
   }, []);
 
   function speak(text, { force = false, riskLevelOverride = "unknown" } = {}) {
-    if (!voiceEnabled) return;
+    if (!voiceEnabledRef.current) return;
     const normalized = text.trim().toLowerCase();
     const now = Date.now();
     const isUrgent = ["caution", "danger"].includes(riskLevelOverride);
@@ -133,7 +187,7 @@ export default function App() {
   function handleAnalysisResult(result) {
     const nextDetections = Array.isArray(result.detections) ? result.detections : [];
     const nextRisk = result.risk_level || "unknown";
-    setLastResult(result.text);
+    setLastResult(result.text || "Camino despejado. No detecto obstaculos.");
     setDetections(nextDetections);
     setRiskLevel(nextRisk);
     lastRiskRef.current = nextRisk;
@@ -143,10 +197,36 @@ export default function App() {
       Vibration.vibrate([0, 180, 80, 180]);
     }
 
+    if (!result.text) return;
     speak(result.text, {
       force: result.action === "stop" || nextRisk === "danger",
       riskLevelOverride: nextRisk,
     });
+  }
+
+  async function realtimeTick() {
+    if (!cameraRef.current) return;
+    const requestId = requestSeqRef.current + 1;
+    requestSeqRef.current = requestId;
+    isAnalyzingRef.current = true;
+    try {
+      const snapshot = await cameraRef.current.takeSnapshot({ quality: 60 });
+      const imageUri = snapshot.path.startsWith("file://") ? snapshot.path : `file://${snapshot.path}`;
+      const result = fastVisionEnabledRef.current
+        ? await realtimeDetectScene(imageUri, visionSessionRef.current, { heatmap: showHeatmapRef.current })
+        : await analyzeScene(imageUri, activeTaskRef.current);
+      if (!realtimeActiveRef.current || requestId !== requestSeqRef.current) return;
+      setHeatmapUri(result.heatmap_jpeg_base64 ? `data:image/jpeg;base64,${result.heatmap_jpeg_base64}` : null);
+      handleAnalysisResult(result);
+    } catch (error) {
+      console.error("realtime error", error);
+      if (realtimeActiveRef.current) {
+        setStatus("YOLO esperando conexion");
+        speak("Sin conexion con el servidor de vision.");
+      }
+    } finally {
+      isAnalyzingRef.current = false;
+    }
   }
 
   async function scanScene(taskOverride = activeTaskRef.current) {
@@ -310,10 +390,15 @@ export default function App() {
     realtimeActiveRef.current = next;
 
     if (next) {
-      setStatus("Video YOLO nativo iniciando");
+      setStatus("Tiempo real iniciando");
+      speak("Tiempo real activado.", { force: true });
     } else {
       requestSeqRef.current += 1;
-      setStatus("Video YOLO detenido");
+      isAnalyzingRef.current = false;
+      setHeatmapUri(null);
+      setDetections([]);
+      setStatus("Tiempo real detenido");
+      speak("Tiempo real detenido.", { force: true });
     }
   }
 
@@ -351,24 +436,76 @@ export default function App() {
 
         <View style={styles.cameraPanel}>
           {device ? <Camera
+            key={`${cameraFacing}-${cameraKey}`}
             ref={cameraRef}
             style={styles.cameraPreview}
             device={device}
-            isActive={hasPermission}
+            isActive={hasPermission && appActive}
             photo={true}
             video={true}
             onInitialized={() => {
               setIsCameraReady(true);
-              setStatus("Camara nativa lista");
+              setStatus(realtimeActiveRef.current ? "Tiempo real activo" : "Camara nativa lista");
+              setLastResult((current) => (current.startsWith("Concede permiso") ? "Camara lista. Pulsa Tiempo real YOLO." : current));
             }}
             onError={(error) => {
-              const message = `No pude abrir la camara: ${error.message || "dispositivo no disponible"}`;
               setIsCameraReady(false);
-              setStatus("Camara no disponible");
-              setLastResult(message);
-              speak(message);
+              isCameraReadyRef.current = false;
+              // Si Android la bloqueo (segundo plano / otra app), reintentar en silencio.
+              if (cameraRetryRef.current) clearTimeout(cameraRetryRef.current);
+              cameraRetryRef.current = setTimeout(() => {
+                if (AppState.currentState === "active") setCameraKey((k) => k + 1);
+              }, CAMERA_RETRY_MS);
+              const restricted = /restricted|disabled|in use|in-use/i.test(error.message || "");
+              setStatus(restricted ? "Reabriendo camara" : "Camara no disponible");
+              if (!restricted) {
+                const message = `No pude abrir la camara: ${error.message || "dispositivo no disponible"}`;
+                setLastResult(message);
+                speak(message);
+              }
             }}
           /> : <View style={styles.cameraPreview} />}
+          {isRealtime ? (
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              {detections.map((item, index) => {
+                const [x1, y1, x2, y2] = Array.isArray(item.bbox) ? item.bbox : [0, 0, 0, 0];
+                if (x2 <= x1 || y2 <= y1) return null;
+                const tone = item.risk_level === "danger" || item.zone === "cuidado"
+                  ? colors.danger
+                  : item.risk_level === "caution" || item.zone === "atención"
+                    ? colors.warning
+                    : colors.accent;
+                const distance = typeof item.distance_m === "number" ? ` ${item.distance_m.toFixed(1)} m` : "";
+                return (
+                  <View
+                    key={`box-${item.label}-${index}`}
+                    style={[styles.detectionBox, {
+                      left: `${x1 * 100}%`,
+                      top: `${y1 * 100}%`,
+                      width: `${(x2 - x1) * 100}%`,
+                      height: `${(y2 - y1) * 100}%`,
+                      borderColor: tone,
+                    }]}
+                  >
+                    <Text style={[styles.detectionBoxLabel, { backgroundColor: tone }]} numberOfLines={1}>
+                      {(item.label_es || item.label) + distance}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+          {isRealtime && showHeatmap && heatmapUri ? (
+            <View pointerEvents="none" style={styles.heatmapPip}>
+              <Image source={{ uri: heatmapUri }} style={styles.heatmapImage} resizeMode="cover" />
+              <Text style={styles.heatmapLegend}>Rojo cerca · Azul lejos</Text>
+            </View>
+          ) : null}
+          {isRealtime ? (
+            <Pressable style={styles.heatmapToggle} onPress={() => setShowHeatmap((v) => !v)}>
+              <Text style={styles.cameraBadgeText}>{showHeatmap ? "Ocultar calor" : "Ver calor"}</Text>
+            </Pressable>
+          ) : null}
           <View style={styles.cameraBadge}>
             <Text style={styles.cameraBadgeText}>
               {isRealtime ? "Tiempo real activo" : isCameraReady ? "Visor camara" : "Cargando camara"}
@@ -376,7 +513,7 @@ export default function App() {
           </View>
         </View>
 
-        <ScrollView style={styles.bottomScroll} contentContainerStyle={styles.bottomStack}>
+        <ScrollView style={isRealtime ? styles.bottomScrollCompact : styles.bottomScroll} contentContainerStyle={styles.bottomStack}>
           {!isCameraReady ? (
             <View style={styles.cameraNotice}>
               <ActivityIndicator color={colors.accent} />
@@ -559,6 +696,64 @@ const styles = StyleSheet.create({
   },
   bottomScroll: {
     maxHeight: "54%",
+  },
+  bottomScrollCompact: {
+    maxHeight: "32%",
+  },
+  detectionBox: {
+    position: "absolute",
+    borderWidth: 3,
+    borderRadius: 6,
+  },
+  detectionBoxLabel: {
+    position: "absolute",
+    top: -22,
+    left: -3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    color: colors.inkDark,
+    fontSize: 13,
+    fontWeight: "800",
+    overflow: "hidden",
+  },
+  heatmapPip: {
+    position: "absolute",
+    right: 10,
+    top: 10,
+    width: "34%",
+    aspectRatio: 0.75,
+    borderRadius: 10,
+    overflow: "hidden",
+    borderWidth: 2,
+    borderColor: colors.ink,
+    backgroundColor: "#000",
+  },
+  heatmapImage: {
+    flex: 1,
+  },
+  heatmapLegend: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingVertical: 3,
+    textAlign: "center",
+    color: colors.ink,
+    fontSize: 10,
+    fontWeight: "700",
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
+  heatmapToggle: {
+    position: "absolute",
+    right: 10,
+    bottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.glass,
   },
   bottomStack: {
     gap: 12,
