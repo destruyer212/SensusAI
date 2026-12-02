@@ -1,14 +1,22 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# Build from the repository root in Coolify so the image contains the
+# complete YOLO + depth backend, not only the small Gemini profile.
+COPY backend/requirements-yolo.txt /app/backend/requirements-yolo.txt
+COPY backend/requirements-vision.txt /app/backend/requirements-vision.txt
+COPY backend/requirements.txt /app/backend/requirements.txt
+RUN pip install -r /app/backend/requirements-yolo.txt
 
-COPY . ./
+COPY backend /app/backend
+
+WORKDIR /app/backend
+ENV PYTHONPATH=/app/backend
 
 EXPOSE 8000
 
