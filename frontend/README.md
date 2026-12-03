@@ -11,6 +11,8 @@ El frontend no contiene la inteligencia principal. Solo:
 - Envia la imagen al backend.
 - Lee en voz alta la respuesta del backend.
 
+La API de producción es `https://sensusai.arsoftwareconsulting.nom.pe`. Coolify publica el contenedor YOLO en el puerto interno 8000 y Cloudflare resuelve el subdominio hacia el VPS.
+
 ## Compilar APK Android local
 
 ```powershell
@@ -20,18 +22,12 @@ cd "C:\proyecto para ciegos app\SensusAI\frontend\android"
 
 El APK queda en `android/app/build/outputs/apk/release/app-release.apk` y usa el backend YOLO del VPS `arsoftwareconsulting`.
 
-## Importante para celular fisico
+## Importante para celular físico
 
-La app está configurada para usar la API del VPS mediante Tailscale:
-
-```json
-"apiBaseUrl": "http://100.65.154.116:8000"
-```
-
-Para probar desde un celular físico, instala Tailscale en el celular, inicia sesión en la misma red del VPS y verifica que el backend esté accesible en:
+La APK usa directamente la API pública HTTPS:
 
 ```text
-http://100.65.154.116:8000
-
-La APK debe recompilarse después de este cambio. La URL de Tailscale es para pruebas; para producción se debe publicar el backend mediante un dominio HTTPS y Cloudflare Tunnel.
+https://sensusai.arsoftwareconsulting.nom.pe
 ```
+
+Ya no requiere Tailscale ni Expo Go para comunicarse con el backend. Si se cambia la URL, hay que recompilar la APK porque la dirección queda incluida en el build Android.

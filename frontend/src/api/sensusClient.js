@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 import * as FileSystem from "expo-file-system/legacy";
 const configuredUrl = Constants.expoConfig?.extra?.apiBaseUrl;
-const API_BASE_URL = configuredUrl || "http://100.65.154.116:8000";
+const API_BASE_URL = configuredUrl || "https://sensusai.arsoftwareconsulting.nom.pe";
 
 export function getApiBaseUrl() {
   return API_BASE_URL;
