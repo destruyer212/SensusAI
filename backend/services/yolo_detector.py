@@ -41,16 +41,25 @@ class YoloDetector:
             "available": self.available,
             "model": str(self.model_path),
             "dependency_installed": YOLO is not None,
+            "model_loaded": self._model is not None,
         }
 
-    def detect(self, image_bytes: bytes) -> list[dict[str, Any]]:
+    def warmup(self) -> None:
+        """Load the model during application startup, not on the first frame."""
+        self._load()
+
+    def _load(self) -> None:
+        if self._model is not None:
+            return
         if not self.available:
             raise RuntimeError(
                 "YOLO no esta disponible. Instala backend/requirements-yolo.txt, "
-                "descarga el peso configurado y activa YOLO_ENABLED=true."
+                "incluye el peso configurado y activa YOLO_ENABLED=true."
             )
-        if self._model is None:
-            self._model = YOLO(str(self.model_path))
+        self._model = YOLO(str(self.model_path))
+
+    def detect(self, image_bytes: bytes) -> list[dict[str, Any]]:
+        self._load()
         if Image is None:
             raise RuntimeError("Pillow es necesario para el adaptador YOLO.")
 

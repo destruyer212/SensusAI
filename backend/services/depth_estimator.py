@@ -64,8 +64,13 @@ class DepthEstimator:
             "model": settings.depth_model_name,
             "dependency_installed": AutoModelForDepthEstimation is not None,
             "device": self._device,
+            "model_loaded": self._model is not None,
             "note": "Distancia monocular aproximada; calibrar antes de uso real.",
         }
+
+    def warmup(self) -> None:
+        """Load/download the depth model during startup instead of first use."""
+        self._load()
 
     def _load(self) -> None:
         if self._model is not None:
