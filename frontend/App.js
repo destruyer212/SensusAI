@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -13,9 +13,11 @@ import {
   Vibration,
   View,
 } from "react-native";
-import { Camera } from "react-native-vision-camera/lib/commonjs/Camera";
-import { useCameraDevice } from "react-native-vision-camera/lib/commonjs/hooks/useCameraDevice";
-import { useCameraPermission } from "react-native-vision-camera/lib/commonjs/hooks/useCameraPermission";
+import { Camera, useCameraDevice, useCameraPermission, useFrameProcessor } from "react-native-vision-camera";
+import { useTensorflowModel } from "react-native-fast-tflite";
+import { NitroModules } from "react-native-nitro-modules";
+import { useResizePlugin } from "vision-camera-resize-plugin";
+import { useRunOnJS } from "react-native-worklets-core";
 import * as Speech from "expo-speech";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 
@@ -33,8 +35,23 @@ import { colors } from "./src/theme/colors";
 
 const OFFICE_TEST_QR = "SENSUS:office_demo:office_entrance";
 const MIN_REPEAT_SPEECH_MS = 12000;
-const REALTIME_GAP_MS = 400;
+// El bucle sigue siendo remoto en esta fase. Reducimos el tamaño del frame
+// para bajar latencia sin aumentar el número de peticiones concurrentes.
+const REALTIME_GAP_MS = 250;
+const REALTIME_IMAGE_QUALITY = 45;
 const CAMERA_RETRY_MS = 1500;
+const LOCAL_MODEL_INPUT = 320;
+const LOCAL_MODEL_INTERVAL_MS = 180;
+const COCO_LABELS = [
+  "persona", "bicicleta", "auto", "motocicleta", "avion", "autobus", "tren", "camion", "bote", "semaforo",
+  "hidrante", "senal de alto", "parquimetro", "banca", "ave", "gato", "perro", "caballo", "oveja", "vaca",
+  "elefante", "oso", "cebra", "jirafa", "mochila", "paraguas", "bolso", "corbata", "maleta", "frisbee",
+  "esquis", "snowboard", "pelota", "cometa", "bate", "guante", "patineta", "tabla de surf", "raqueta", "botella",
+  "copa", "taza", "tenedor", "cuchillo", "cuchara", "tazon", "banana", "manzana", "sandwich", "naranja",
+  "brocoli", "zanahoria", "hot dog", "pizza", "dona", "pastel", "silla", "sofa", "planta", "cama", "mesa",
+  "inodoro", "monitor", "laptop", "mouse", "control remoto", "teclado", "celular", "microondas", "horno", "tostadora",
+  "lavabo", "refrigerador", "libro", "reloj", "florero", "tijeras", "oso de peluche", "secadora", "cepillo"
+];
 
 export default function App() {
   const cameraRef = useRef(null);
@@ -58,8 +75,10 @@ export default function App() {
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
   const [cameraKey, setCameraKey] = useState(0);
   const cameraRetryRef = useRef(null);
-  const [showHeatmap, setShowHeatmap] = useState(true);
-  const showHeatmapRef = useRef(true);
+  // La heatmap es útil para depurar, pero añade bytes y tiempo de respuesta.
+  // Se deja disponible como opción manual y apagada en el modo normal.
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const showHeatmapRef = useRef(false);
   showHeatmapRef.current = showHeatmap;
   const [heatmapUri, setHeatmapUri] = useState(null);
   const [fastVisionEnabled, setFastVisionEnabled] = useState(false);
@@ -72,6 +91,83 @@ export default function App() {
   const [detections, setDetections] = useState([]);
   const [riskLevel, setRiskLevel] = useState("unknown");
   const [activeTask, setActiveTask] = useState("navigation");
+  const localModelResource = useTensorflowModel(require("./assets/yolo26n_float32.tflite"), []);
+  const localModel = localModelResource.state === "loaded" ? localModelResource.model : undefined;
+  const boxedLocalModel = useMemo(
+    () => (localModel ? NitroModules.box(localModel) : undefined),
+    [localModel]
+  );
+  const { resize } = useResizePlugin();
+
+  function handleLocalDetections(items) {
+    if (!realtimeActiveRef.current) return;
+    const next = Array.isArray(items) ? items : [];
+    setDetections(next);
+    if (next.length === 0) {
+      setRiskLevel("clear");
+      lastRiskRef.current = "clear";
+      setStatus("YOLO local activo");
+      setLastResult("Camino despejado.");
+      return;
+    }
+    const urgent = next.find((item) => item.risk_level === "danger");
+    const caution = next.find((item) => item.risk_level === "caution");
+    const risk = urgent ? "danger" : caution ? "caution" : "clear";
+    setRiskLevel(risk);
+    lastRiskRef.current = risk;
+    setStatus(`YOLO local ${risk}`);
+    const main = urgent || caution || next[0];
+    const message = urgent
+      ? `Cuidado. ${main.label_es || main.label} muy cerca.`
+      : caution
+        ? `Atencion. ${main.label_es || main.label} adelante.`
+        : `Detecto ${main.label_es || main.label}.`;
+    setLastResult(message);
+    speak(message, { force: urgent != null, riskLevelOverride: risk });
+    if (urgent) Vibration.vibrate([0, 180, 80, 180]);
+  }
+
+  const onLocalDetections = useRunOnJS(handleLocalDetections, []);
+  const localFrameProcessor = useFrameProcessor((frame) => {
+    "worklet";
+    if (boxedLocalModel == null) return;
+    const tflite = boxedLocalModel.unbox();
+    const resized = resize(frame, {
+      scale: { width: LOCAL_MODEL_INPUT, height: LOCAL_MODEL_INPUT },
+      pixelFormat: "rgb",
+      dataType: "float32",
+    });
+    const inputBuffer = resized.buffer.slice(resized.byteOffset, resized.byteOffset + resized.byteLength);
+    const outputs = tflite.runSync([inputBuffer]);
+    const raw = new Float32Array(outputs[0]);
+    const detections = [];
+    for (let offset = 0; offset + 5 < raw.length && detections.length < 12; offset += 6) {
+      const confidence = raw[offset + 4];
+      if (confidence < 0.35) continue;
+      let x1 = raw[offset];
+      let y1 = raw[offset + 1];
+      let x2 = raw[offset + 2];
+      let y2 = raw[offset + 3];
+      if (Math.max(x1, y1, x2, y2) > 1.5) {
+        x1 /= LOCAL_MODEL_INPUT; y1 /= LOCAL_MODEL_INPUT; x2 /= LOCAL_MODEL_INPUT; y2 /= LOCAL_MODEL_INPUT;
+      }
+      x1 = Math.max(0, Math.min(1, x1)); y1 = Math.max(0, Math.min(1, y1));
+      x2 = Math.max(0, Math.min(1, x2)); y2 = Math.max(0, Math.min(1, y2));
+      const area = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      const risk = area > 0.28 || y2 > 0.97 ? "danger" : area > 0.12 || y2 > 0.88 ? "caution" : "clear";
+      const classId = Math.max(0, Math.round(raw[offset + 5]));
+      detections.push({
+        label: COCO_LABELS[classId] || `objeto ${classId}`,
+        label_es: COCO_LABELS[classId] || `objeto ${classId}`,
+        confidence: `${Math.round(confidence * 100)}%`,
+        bbox: [x1, y1, x2, y2],
+        risk_level: risk,
+        position: x1 < 0.33 ? "izquierda" : x2 > 0.67 ? "derecha" : "centro",
+        zone: risk === "danger" ? "cuidado" : risk === "caution" ? "atencion" : "seguro",
+      });
+    }
+    onLocalDetections(detections);
+  }, [boxedLocalModel, onLocalDetections, resize]);
 
   useEffect(() => {
     activeTaskRef.current = activeTask;
@@ -101,7 +197,7 @@ export default function App() {
 
   // Bucle de tiempo real: captura, envia a YOLO, espera la respuesta y repite.
   useEffect(() => {
-    if (!isRealtime || !appActive) return undefined;
+    if (!isRealtime || !appActive || localModel != null) return undefined;
     let cancelled = false;
     (async () => {
       while (!cancelled && realtimeActiveRef.current) {
@@ -114,7 +210,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isRealtime, appActive]);
+  }, [isRealtime, appActive, localModel]);
 
   useEffect(() => {
     if (!hasPermission) {
@@ -210,7 +306,8 @@ export default function App() {
     requestSeqRef.current = requestId;
     isAnalyzingRef.current = true;
     try {
-      const snapshot = await cameraRef.current.takeSnapshot({ quality: 60 });
+      const startedAt = Date.now();
+      const snapshot = await cameraRef.current.takeSnapshot({ quality: REALTIME_IMAGE_QUALITY });
       const imageUri = snapshot.path.startsWith("file://") ? snapshot.path : `file://${snapshot.path}`;
       const result = fastVisionEnabledRef.current
         ? await realtimeDetectScene(imageUri, visionSessionRef.current, { heatmap: showHeatmapRef.current })
@@ -218,6 +315,7 @@ export default function App() {
       if (!realtimeActiveRef.current || requestId !== requestSeqRef.current) return;
       setHeatmapUri(result.heatmap_jpeg_base64 ? `data:image/jpeg;base64,${result.heatmap_jpeg_base64}` : null);
       handleAnalysisResult(result);
+      console.debug("Sensus realtime latency", Date.now() - startedAt, "ms");
     } catch (error) {
       console.error("realtime error", error);
       if (realtimeActiveRef.current) {
@@ -443,6 +541,8 @@ export default function App() {
             isActive={hasPermission && appActive}
             photo={true}
             video={true}
+            frameProcessor={isRealtime && boxedLocalModel ? localFrameProcessor : undefined}
+            frameProcessorFps={Math.round(1000 / LOCAL_MODEL_INTERVAL_MS)}
             onInitialized={() => {
               setIsCameraReady(true);
               setStatus(realtimeActiveRef.current ? "Tiempo real activo" : "Camara nativa lista");

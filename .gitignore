@@ -17,10 +17,14 @@ frontend/android/
 frontend/ios/
 SensusAI-development.apk
 SensusAI-YOLO-local-arm64.apk
+*.apk
 npm-debug.log*
 
 # Modelos descargados localmente (no subir pesos binarios al repositorio)
 backend/models/*.pt
+backend/models/*.onnx
+backend/models/*_saved_model*/
+frontend/assets/*_float16.tflite
 
 # OS and editor files
 .DS_Store

@@ -26,7 +26,8 @@ export default {
     },
     plugins: [
       "expo-status-bar",
-      ["react-native-vision-camera", { enableFrameProcessors: false }],
+      ["react-native-vision-camera", { enableFrameProcessors: true }],
+      ["react-native-fast-tflite", { enableAndroidGpuLibraries: true }],
     ],
   },
 };
