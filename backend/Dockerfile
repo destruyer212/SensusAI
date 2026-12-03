@@ -6,6 +6,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# OpenCV (used by Ultralytics) needs these runtime libraries in slim images.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgl1 \
+        libglib2.0-0 \
+        libsm6 \
+        libxext6 \
+        libxrender1 \
+        libxcb1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Build from the repository root in Coolify so the image contains the
 # complete YOLO + depth backend, not only the small Gemini profile.
 COPY backend/requirements-yolo.txt /app/backend/requirements-yolo.txt
