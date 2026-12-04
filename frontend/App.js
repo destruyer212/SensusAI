@@ -93,6 +93,7 @@ export default function App() {
   const [activeTask, setActiveTask] = useState("navigation");
   const localModelResource = useTensorflowModel(require("./assets/yolo26n_float32.tflite"), []);
   const localModel = localModelResource.state === "loaded" ? localModelResource.model : undefined;
+  const localYoloState = localModelResource.state;
   const boxedLocalModel = useMemo(
     () => (localModel ? NitroModules.box(localModel) : undefined),
     [localModel]
@@ -224,6 +225,16 @@ export default function App() {
       pendingSpeechRef.current = null;
     };
   }, [hasPermission, requestPermission]);
+
+  useEffect(() => {
+    if (localYoloState === "loaded") {
+      setStatus((current) => (current === "Camara pendiente" || current.includes("cargando") ? "YOLO local listo" : current));
+      setLastResult((current) => (current.startsWith("Concede permiso") ? "YOLO local listo. Pulsa Tiempo real YOLO." : current));
+    } else if (localYoloState === "error") {
+      setStatus("Respaldo remoto activo");
+      setLastResult("YOLO local no pudo cargar; usaré el servidor como respaldo.");
+    }
+  }, [localYoloState]);
 
   useEffect(() => {
     getVisionCapabilities()
@@ -618,6 +629,15 @@ export default function App() {
             <View style={styles.cameraNotice}>
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.cameraNoticeText}>Cargando camara nativa. Si la pantalla sigue negra, revisa el permiso de camara del APK.</Text>
+            </View>
+          ) : null}
+
+          {isRealtime && localYoloState !== "loaded" ? (
+            <View style={styles.cameraNotice}>
+              <ActivityIndicator color={colors.warning} />
+              <Text style={styles.cameraNoticeText}>
+                {localYoloState === "error" ? "YOLO local no disponible; usando respaldo remoto." : "Cargando YOLO local..."}
+              </Text>
             </View>
           ) : null}
 
